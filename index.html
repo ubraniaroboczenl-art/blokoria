@@ -29,7 +29,7 @@ html{-webkit-text-size-adjust:100%;overscroll-behavior:none}body{-webkit-touch-c
 <body>
 <canvas id="game" aria-label="Trójwymiarowy świat gry BLOKORIA"></canvas><div id="tint"></div>
 <div class="hud">
- <div class="top"><div class="brand"><strong>◆ BLOKORIA</strong><small>KRYSZTAŁOWA PRZYGODA · 1.2</small></div><div class="stats"><span class="pill" id="coins">🪙 0</span><span class="pill" id="xp">⭐ 1</span><span class="pill hp" id="health">❤️ 5/5</span></div><button class="menuBtn" id="openMenu" aria-label="Otwórz menu">☰</button></div>
+ <div class="top"><div class="brand"><strong>◆ BLOKORIA</strong><small>KRYSZTAŁOWA PRZYGODA · 1.3</small></div><div class="stats"><span class="pill" id="coins">🪙 0</span><span class="pill" id="xp">⭐ 1</span><span class="pill hp" id="health">❤️ 5/5</span><span class="pill" id="shield" hidden>🛡️ Bezpieczny obóz</span></div><button class="menuBtn" id="openMenu" aria-label="Otwórz menu">☰</button></div>
  <div class="quest" id="quest">🎯 <b>Twoja misja</b><small>Przygotowywanie świata...</small></div>
  <div class="tool"><button id="openCraft">🔨 <b>Warsztat</b></button><button id="openShop">🛍️ Sklep</button><button id="openMap">🧭 Mapa</button></div>
  <div class="cross"></div><div class="target" id="target">Rozejrzyj się po świecie</div><div class="toast" id="toast"></div>
@@ -57,15 +57,83 @@ let msgTimeout=0;
 const TREASURE_SPOTS=[[23,23],[9,12],[32,30],[10,32],[30,11]];
 const ENEMY_SPOTS=[[27,17],[12,21],[32,30],[8,32]];
 let enemies=[],critters=[],hp=5,maxHp=5,sword=1,travelSpeed=1,killTime=-100,damageTime=-100,attackTime=-100,openedChests=[];
-let lastCombatDisplay=false, uiTime=0;
+// Ochrona startu: obóz jest wolny od ataków, a po odrodzeniu gracz ma czas na reakcję.
+const CAMP_X=20.5, CAMP_Z=20.5, CAMP_RADIUS=6.25, ENEMY_NOTICE_RADIUS=4.4;
+let shieldUntil=0, lastEnemyAlert=-100, lastCombatDisplay=false, uiTime=0;
+function inSafeCamp(x=player.x,z=player.z){return Math.hypot(x-CAMP_X,z-CAMP_Z)<CAMP_RADIUS}
+function visibleEnemy(e){
+  // Brak ataku przez ziemię, drzewa ani ściany. Postacie muszą stać na podobnej wysokości.
+  const ey=surface(e.x,e.z)+.48, py=player.y-.65;
+  if(Math.abs(ey-py)>1.5)return false;
+  const dx=e.x-player.x, dz=e.z-player.z, dy=ey-py;
+  const dist=Math.hypot(dx,dz);if(dist<.01)return true;
+  const steps=Math.max(2,Math.ceil(dist/.16));
+  for(let i=2;i<steps-1;i++){
+    const t=i/steps;
+    const x=Math.floor(player.x+dx*t),y=Math.floor(py+dy*t),z=Math.floor(player.z+dz*t);
+    const b=at(x,y,z);
+    if(b)return false;
+  }
+  return true;
+}
+function canEnemyHit(e){
+  if(!running||e.dead||inSafeCamp()||gameTime<shieldUntil)return false;
+  const dx=e.x-player.x,dz=e.z-player.z,d=Math.hypot(dx,dz);
+  if(d>=1.02||d<.01)return false;
+  const front=(dx*Math.sin(player.yaw)-dz*Math.cos(player.y))/d;
+  return front>.15&&visibleEnemy(e);
+}
+function updateSafetyUI(){
+  const shield=$('#shield');
+  if(!shield)return;
+  const safe=inSafeCamp();
+  const left=Math.max(0,Math.ceil(shieldUntil-gameTime));
+  shield.hidden=!safe&&left===0;
+  const label=safe?'🛡️ Bezpieczny obóz':`🛡️ Ochrona ${left} s`;
+  if(!shield.hidden&&shield.textContent!==label)shield.textContent=label;
+}
 function townState(){let v=stats.placed||0, tiers=[['Wędrowiec',0],['Obozowisko',10],['Osada',30],['Wioska',65],['Miasto',125]];let i=0;for(let j=0;j<tiers.length;j++)if(v>=tiers[j][1])i=j;return {name:tiers[i][0],current:v,next:tiers[i+1]?.[1]||125,prev:tiers[i][1],max:i===tiers.length-1}}
 function seedCreatures(){enemies=ENEMY_SPOTS.map(([x,z],i)=>({x:x+.5,z:z+.5,homeX:x+.5,homeZ:z+.5,hp:3,dead:false,phase:i*2.7,cooldown:0}));critters=[[17,30],[6,17],[34,8]].map(([x,z],i)=>({x:x+.5,z:z+.5,homeX:x+.5,homeZ:z+.5,phase:i*2.8}))}
 function addTreasures(){TREASURE_SPOTS.forEach(([x,z],i)=>{if(openedChests.includes(i))return;let y=surface(x,z);if(y>=Y-2)return; if(at(x,y,z)===0||at(x,y,z)===5)put(x,y,z,10)})}
 function treasureIdAt(x,z){return TREASURE_SPOTS.findIndex(p=>p[0]===x&&p[1]===z)}
-function damage(v){if(gameTime-damageTime<1.6)return;damageTime=gameTime;hp=Math.max(0,hp-v);updateUI();if(hp<=0){running=false;hp=maxHp;coins=Math.max(0,coins-15);player.x=20.5;player.z=20.5;player.y=surface(20,20)+1.62;player.vy=0;player.ground=true;persist();open('<div class="tag">ODRODZENIE</div><h2>❤️ Powrót do obozu</h2><p>Strażnicy Cię pokonali. Wracasz do miejsca startu i tracisz maksymalnie 15 monet. Twoje budowle i skarby zostają!</p><button class="primary" id="revive">GRAJ DALEJ ▶</button>');$('#revive').onclick=close}else toast('💔 Uważaj na strażników! -1 serce')}
-function nearestEnemy(){let fX=Math.sin(player.yaw),fZ=-Math.cos(player.yaw),best=null,dist=3.45;for(const e of enemies){if(e.dead)continue;let dx=e.x-player.x,dz=e.z-player.z,d=Math.hypot(dx,dz);if(d>=dist||d<.01)continue;let dot=(dx*fX+dz*fZ)/d;if(dot>.42){best=e;dist=d}}return best}
+function damage(v){
+  if(inSafeCamp()||gameTime<shieldUntil||gameTime-damageTime<3)return;
+  damageTime=gameTime;hp=Math.max(0,hp-v);updateUI();
+  if(hp<=0){
+    running=false;hp=maxHp;coins=Math.max(0,coins-15);
+    player.x=CAMP_X;player.z=CAMP_Z;player.y=surface(20,20)+1.62;
+    player.vy=0;player.ground=true;
+    // Strażnicy wracają na swoje pozycje, aby nie atakowali od razu po odrodzeniu.
+    for(const e of enemies){if(!e.dead){e.x=e.homeX;e.z=e.homeZ}}
+    shieldUntil=gameTime+25;
+    persist();open('<div class="tag">ODRODZENIE</div><h2>❤️ Powrót do obozu</h2><p>Wracasz do bezpiecznego obozu. Masz czas, aby odzyskać siły. Twoje budowle i skarby zostają!</p><button class="primary" id="revive">GRAJ DALEJ ▶</button>');
+    $('#revive').onclick=close;
+  }else toast('💔 Strażnik zaatakował! -1 serce');
+}
+function nearestEnemy(){let fX=Math.sin(player.yaw),fZ=-Math.cos(player.yaw),best=null,dist=3.45;for(const e of enemies){if(e.dead||!visibleEnemy(e))continue;let dx=e.x-player.x,dz=e.z-player.z,d=Math.hypot(dx,dz);if(d>=dist||d<.01)continue;let dot=(dx*fX+dz*fZ)/d;if(dot>.42){best=e;dist=d}}return best}
 function attack(e){if(gameTime-attackTime<.5)return;attackTime=gameTime;if(!e){toast('Podejdź do strażnika i celuj w niego');return}e.hp-=sword;toast('⚔️ Trafienie! '+(e.hp>0?'Jeszcze '+e.hp+' życia.':'Strażnik pokonany!'));if(e.hp<=0){e.dead=true;stats.defeated++;coins+=14;inv[6]=(inv[6]||0)+1;earn(12);persist();toast('🏆 Strażnik pokonany! +14 monet i kryształ 💎')}updateUI()}
-function animateCreatures(dt){for(let e of enemies){if(e.dead)continue;let dx=player.x-e.x,dz=player.z-e.z,dist=Math.hypot(dx,dz);if(dist<9&&dist>1.3){let step=Math.min(.55*dt,dist);let nx=clamp(e.x+dx/dist*step,1,N-2),nz=clamp(e.z+dz/dist*step,1,N-2);if(surface(nx,nz)<Y-3){e.x=nx;e.z=nz}}else if(dist>=9){let ang=gameTime*.33+e.phase,xx=e.homeX+Math.cos(ang)*1.5,zz=e.homeZ+Math.sin(ang)*1.5;e.x+=(xx-e.x)*Math.min(1,dt*.35);e.z+=(zz-e.z)*Math.min(1,dt*.35)}if(dist<1.15)damage(1)} }
+function animateCreatures(dt){
+  for(const e of enemies){
+    if(e.dead)continue;
+    const dx=player.x-e.x,dz=player.z-e.z,dist=Math.hypot(dx,dz);
+    // Strażnik atakuje tylko gracza, którego rzeczywiście widzi. Nie wkracza do obozu.
+    const seesPlayer=!inSafeCamp()&&dist<5.8&&visibleEnemy(e);
+    if(seesPlayer&&dist>1.05){
+      const step=Math.min(.51*dt,dist-1.05);
+      const nx=clamp(e.x+dx/dist*step,1,N-2),nz=clamp(e.z+dz/dist*step,1,N-2);
+      if(!inSafeCamp(nx,nz)&&surface(nx,nz)<Y-3){e.x=nx;e.z=nz}
+    }else if(!seesPlayer){
+      const xx=e.homeX,zz=e.homeZ;
+      e.x+=(xx-e.x)*Math.min(1,dt*.28);
+      e.z+=(zz-e.z)*Math.min(1,dt*.28);
+    }
+    const currentDist=Math.hypot(player.x-e.x,player.z-e.z);
+    if(!inSafeCamp()&&gameTime>=shieldUntil&&currentDist<ENEMY_NOTICE_RADIUS&&visibleEnemy(e)&&gameTime-lastEnemyAlert>8){
+      lastEnemyAlert=gameTime;toast('⚠️ Strażnik w pobliżu! Użyj ATAK lub odejdź do obozu.');
+    }
+    if(canEnemyHit(e))damage(1);
+  }
+}
 function drawCube(arr,x,y,z,w,h,d,col){const base=[x-w/2,y,z-d/2],size=[w,h,d];for(const face of FACES){const sh=face.shade*.87;for(let k of [0,1,2,0,2,3]){const v=face.c[k];arr.push(base[0]+v[0]*size[0],base[1]+v[1]*size[1],base[2]+v[2]*size[2],Math.min(1,col[0]*sh),Math.min(1,col[1]*sh),Math.min(1,col[2]*sh))}}}
 function dynamicGeometry(){const v=[];for(const e of enemies){if(e.dead)continue;let y=surface(e.x,e.z);let bob=Math.sin(gameTime*3+e.phase)*.08;drawCube(v,e.x,y+bob,e.z,.65,.58,.65,[.25,.78,.62]);drawCube(v,e.x-.17,y+.39+bob,e.z-.33,.12,.12,.07,[.97,.94,.96]);drawCube(v,e.x+.17,y+.39+bob,e.z-.33,.12,.12,.07,[.97,.94,.96]);drawCube(v,e.x-.17,y+.39+bob,e.z-.38,.05,.06,.05,[.10,.18,.28]);drawCube(v,e.x+.17,y+.39+bob,e.z-.38,.05,.06,.05,[.10,.18,.28])}
 for(const a of critters){let x=a.x+Math.sin(gameTime*.19+a.phase)*1.3,z=a.z+Math.cos(gameTime*.19+a.phase)*1.3,y=surface(x,z);drawCube(v,x,y,z,.42,.3,.53,[.86,.82,.72]);drawCube(v,x-.12,y+.27,z-.1,.12,.33,.13,[.94,.83,.76]);drawCube(v,x+.12,y+.27,z-.1,.12,.33,.13,[.94,.83,.76])}return new Float32Array(v)}
@@ -92,9 +160,9 @@ function generate(){blocks.fill(0);for(let x=0;x<N;x++)for(let z=0;z<N;z++){let 
 function persist(){try{const bytes=blocks;let raw='';const lim=0x2000;for(let i=0;i<bytes.length;i+=lim)raw+=String.fromCharCode.apply(null,bytes.subarray(i,i+lim));const data={version:1,w:btoa(raw),player,inv,selected,coins,xp,stats,questStep,boostUntil,skin,gameTime,hp,maxHp,sword,travelSpeed,openedChests,enemies,contentVersion:2};localStorage.setItem(SAVE_KEY,JSON.stringify(data));}catch(e){console.warn('Nie udało się zapisać:',e)}}
 function recover(){try{let d=JSON.parse(localStorage.getItem(SAVE_KEY));if(!d||d.version!==1)return false;const raw=atob(d.w);if(raw.length!==blocks.length)return false;for(let i=0;i<raw.length;i++)blocks[i]=raw.charCodeAt(i);player={...player,...d.player};player.x=clamp(player.x,1,N-2);player.z=clamp(player.z,1,N-2);player.y=clamp(player.y,2,Y+4);player.vy=0;inv={...inv,...d.inv};selected=Number(d.selected)||4;coins=Number(d.coins)||0;xp=Number(d.xp)||0;stats={...stats,...d.stats};questStep=d.questStep||0;boostUntil=d.boostUntil||0;skin=d.skin||'emerald';gameTime=d.gameTime||0;hp=Number.isFinite(d.hp)?d.hp:5;maxHp=Number.isFinite(d.maxHp)?d.maxHp:5;sword=Number(d.sword)||1;travelSpeed=Number(d.travelSpeed)||1;openedChests=Array.isArray(d.openedChests)?d.openedChests:[];seedCreatures();if(Array.isArray(d.enemies)){for(let i=0;i<enemies.length;i++){if(d.enemies[i]){enemies[i].dead=!!d.enemies[i].dead;enemies[i].hp=Number(d.enemies[i].hp)||3}}}if(!d.contentVersion)addTreasures();dirty=true;return true}catch(e){console.warn(e);return false}}
 function open(html){running=false;panel.innerHTML=html;overlay.hidden=false}
-function close(){overlay.hidden=true;running=true;lastTime=performance.now();updateUI()}
+function close(){overlay.hidden=true;running=true;lastTime=performance.now();updateUI();updateSafetyUI()}
 function toast(s){const el=$('#toast');el.textContent=s;el.classList.add('visible');clearTimeout(msgTimeout);msgTimeout=setTimeout(()=>el.classList.remove('visible'),1900)}
-function menu(isNew){open(`<div class="tag">GRA 3D • WERSJA 1.2</div><h1>BLOKORIA</h1><p style="font-size:18px;color:#f9e3b1;margin-top:3px">Odkrywcy Krain</p><p>Odkrywaj świat, otwieraj skrzynie ze skarbami, walcz ze strażnikami i buduj własną osadę.</p><div class="guide"><div>🕹️ <strong>Poruszanie</strong><br>Lewy joystick lub WASD</div><div>👀 <strong>Rozglądanie</strong><br>Przesuń palcem po prawej stronie</div><div>⛏️ <strong>Kopanie</strong><br>Celuj i kliknij KOP. Blisko strażnika przycisk zmieni się w ATAK</div><div>🧱 <strong>Budowanie</strong><br>Wybierz materiał i kliknij BUDUJ</div></div><button class="primary" id="startGame">${isNew?'ROZPOCZNIJ PRZYGODĘ':'WRÓĆ DO GRY'} ▶</button><div class="buttons"><button class="secondary" id="goCraft">🔨 Warsztat</button><button class="secondary" id="goShop">🛍️ Sklep (demo)</button><button class="secondary" id="goMap">🧭 Mapa i osada</button></div><div class="buttons" style="margin-top:10px"><button class="secondary" id="exportSave">💾 Pobierz zapis</button><button class="secondary" id="importSave">📂 Wczytaj zapis</button></div><p class="note" id="installHelp">Gra działa na Androidzie, iPhonie i komputerze. Po opublikowaniu jej pod adresem HTTPS będzie można dodać ikonę do ekranu głównego. Zapisy są lokalne — między urządzeniami przeniesiesz je plikiem.</p>${isNew?'':`<button class="secondary" style="font-size:11px;opacity:.7;margin-top:4px" id="resetWorld">🔄 Nowy świat (kasuje zapis)</button>`}`);
+function menu(isNew){open(`<div class="tag">GRA 3D • WERSJA 1.3</div><h1>BLOKORIA</h1><p style="font-size:18px;color:#f9e3b1;margin-top:3px">Odkrywcy Krain</p><p>Odkrywaj świat, otwieraj skrzynie ze skarbami, walcz ze strażnikami i buduj własną osadę. 🛡️ Obóz startowy jest bezpieczny, a po uruchomieniu masz 25 sekund ochrony.</p><div class="guide"><div>🕹️ <strong>Poruszanie</strong><br>Lewy joystick lub WASD</div><div>👀 <strong>Rozglądanie</strong><br>Przesuń palcem po prawej stronie</div><div>⛏️ <strong>Kopanie</strong><br>Celuj i kliknij KOP. Blisko strażnika przycisk zmieni się w ATAK</div><div>🧱 <strong>Budowanie</strong><br>Wybierz materiał i kliknij BUDUJ</div></div><button class="primary" id="startGame">${isNew?'ROZPOCZNIJ PRZYGODĘ':'WRÓĆ DO GRY'} ▶</button><div class="buttons"><button class="secondary" id="goCraft">🔨 Warsztat</button><button class="secondary" id="goShop">🛍️ Sklep (demo)</button><button class="secondary" id="goMap">🧭 Mapa i osada</button></div><div class="buttons" style="margin-top:10px"><button class="secondary" id="exportSave">💾 Pobierz zapis</button><button class="secondary" id="importSave">📂 Wczytaj zapis</button></div><p class="note" id="installHelp">Gra działa na Androidzie, iPhonie i komputerze. Po opublikowaniu jej pod adresem HTTPS będzie można dodać ikonę do ekranu głównego. Zapisy są lokalne — między urządzeniami przeniesiesz je plikiem.</p>${isNew?'':`<button class="secondary" style="font-size:11px;opacity:.7;margin-top:4px" id="resetWorld">🔄 Nowy świat (kasuje zapis)</button>`}`);
  $('#startGame').onclick=close;$('#goCraft').onclick=craftMenu;$('#goShop').onclick=shopMenu;$('#goMap').onclick=mapMenu;$('#exportSave').onclick=exportSave;$('#importSave').onclick=()=>$('#saveFileInput').click();if($('#resetWorld'))$('#resetWorld').onclick=()=>{if(confirm('Usunąć zapis i stworzyć nowy świat?')){localStorage.removeItem(SAVE_KEY);location.reload()}}}
 
 function exportSave(){
@@ -157,7 +225,7 @@ function physics(dt){const forward=(pressed.KeyW||pressed.ArrowUp?1:0)-(pressed.
  let floor=surface(player.x,player.z),feet=player.y-1.62;if(player.ground){if(floor>feet-.45&&floor<=feet+1.12)player.y=floor+1.62;else player.ground=false}
  if(!player.ground){player.vy-=17.5*dt;player.y+=player.vy*dt;if(player.y-1.62<=floor){player.y=floor+1.62;player.vy=0;player.ground=true}}
  if(player.y<1){player.y=surface(20,20)+1.62;player.x=20.5;player.z=20.5;player.vy=0;player.ground=true}
- gameTime+=dt;animateCreatures(dt)}
+ gameTime+=dt;animateCreatures(dt);updateSafetyUI()}
 function frame(t){let dt=Math.min(.05,(t-lastTime)/1000||.016);lastTime=t;if(running){physics(dt);render();if(t-lastSave>5000){lastSave=t;persist()}}else{render()}requestAnimationFrame(frame)}
 function joystickMotion(e){let r=$('#joystick').getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2,dx=e.clientX-cx,dy=e.clientY-cy;let max=r.width*.31,len=Math.max(1,Math.hypot(dx,dy)),factor=Math.min(1,max/len);joy.x=dx*factor/max;joy.y=dy*factor/max;$('#joydot').style.transform=`translate(${joy.x*max}px,${joy.y*max}px)`}
 $('#joystick').addEventListener('pointerdown',e=>{joyPointer=e.pointerId;e.currentTarget.setPointerCapture(e.pointerId);joystickMotion(e)});$('#joystick').addEventListener('pointermove',e=>{if(joyPointer===e.pointerId)joystickMotion(e)});function resetJoy(e){if(joyPointer===e.pointerId){joyPointer=null;joy={x:0,y:0};$('#joydot').style.transform='translate(0,0)'}}$('#joystick').addEventListener('pointerup',resetJoy);$('#joystick').addEventListener('pointercancel',resetJoy);
@@ -165,7 +233,7 @@ canvas.addEventListener('pointerdown',e=>{if(!running)return;if(e.pointerType===
 canvas.addEventListener('pointermove',e=>{if(!running||!lookPointer||lookPointer.id!==e.pointerId)return;let dx=e.clientX-lookPointer.x,dy=e.clientY-lookPointer.y;lookPointer.x=e.clientX;lookPointer.y=e.clientY;player.yaw+=dx*.005;player.pitch=clamp(player.pitch-dy*.004,-1.34,1.34)});canvas.addEventListener('pointerup',e=>{if(lookPointer?.id===e.pointerId)lookPointer=null});canvas.addEventListener('pointercancel',e=>{if(lookPointer?.id===e.pointerId)lookPointer=null});canvas.addEventListener('contextmenu',e=>{e.preventDefault();place()});
 $('#mine').onclick=mine;$('#place').onclick=place;$('#jump').onclick=jump;$('#openMenu').onclick=()=>menu(false);$('#openCraft').onclick=craftMenu;$('#openShop').onclick=shopMenu;$('#openMap').onclick=mapMenu;
 window.addEventListener('keydown',e=>{pressed[e.code]=true;if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code))e.preventDefault();if(e.repeat)return;if(e.code==='Space')jump();if(e.code==='Escape'){if(overlay.hidden)menu(false);else close()}if(e.code.startsWith('Digit')){let n=Number(e.code.slice(5));if(hotKeys[n-1]){selected=hotKeys[n-1];updateUI()}}if(e.code==='KeyE')place();if(e.code==='KeyF')mine();if(e.code==='KeyM')mapMenu()});window.addEventListener('keyup',e=>pressed[e.code]=false);window.addEventListener('blur',()=>{pressed={};joy={x:0,y:0}});window.addEventListener('pagehide',persist);window.addEventListener('visibilitychange',()=>{if(document.hidden)persist()});
-let hadSave=recover();if(!hadSave)generate();updateUI();menu(!hadSave);requestAnimationFrame(frame);
+let hadSave=recover();if(!hadSave)generate();shieldUntil=gameTime+25;updateUI();updateSafetyUI();menu(!hadSave);requestAnimationFrame(frame);
 })();
 </script>
 
